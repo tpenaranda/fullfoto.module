@@ -39,6 +39,59 @@ const getAndProcessJobs = async () => {
         continue
       }
 
+      if (method === 'polaroid_x6') {
+        const composite = []
+        const baseImage = await sharp({
+          create: {
+            width: 2032,
+            height: 1524,
+            channels: 3,
+            background: { r: 255, g: 255, b: 255 }
+          }
+        }).png()
+
+        for (const i of items.slice(0, 6).entries()) {
+          const [index, { url }] = i
+
+          if (!url) {
+            continue
+          }
+
+          try {
+            const urlResponse = await fetch(url, { signal: AbortSignal.timeout(ms('12s')), method: 'GET', headers: baseHeaders })
+
+            const sharpImage = await sharp(await urlResponse.arrayBuffer())
+            const { width, height, orientation } = await sharpImage.metadata()
+
+            const isVertical = height > width ? true : [5, 6, 7, 8].includes(orientation)
+
+            image.autoOrient()
+
+            if (!isVertical) {
+              image.rotate(-90)
+            }
+
+            const imageBuffer = await image.resize({
+              width: 677 - 40,
+              height: 762 - 120,
+              fit: sharp.fit.cover,
+              position: sharp.strategy.entropy,
+            }).extend({ top: 20, bottom: 100, left: 20, right: 20, background: { r: 255, g: 255, b: 255 } }).toBuffer()
+
+            const itemImage = await sharp(imageBuffer).extend({ top: 1, bottom: 1, left: 1, right: 1, background: { r: 0, g: 0, b: 0 } })
+
+            composite.push({ input: await itemImage.toBuffer(), top: Math.floor(index / 3) * 762, left: (index % 3) * 677 })
+          } catch (e) {
+            bugsnagNotify(e)
+          }
+        }
+
+        const fullFileName = `/tmp/${crypto.randomUUID()}.png`
+        await baseImage.composite(composite).toFile(fullFileName)
+
+        execSync(`lp -d ${output} -o print-quality=5 -o media=w288h432 ${fullFileName}`)
+      }
+
       if (method === 'frame_x4') {
         const composite = []
         const baseImage = await sharp({ create: {
@@ -89,7 +142,7 @@ const getAndProcessJobs = async () => {
 
             const itemImage = await sharp(imageBuffer).extend({ top: 2, bottom: 2, left: 2, right: 2, background: { r: 0, g: 0, b: 0 } })
 
-            composite.push({ input: await itemImage.toBuffer(), top: index > 1 ? 760 : 0, left: (index % 2) * 506 })
+            composite.push({ input: await itemImage.toBuffer(), top: Math.floor(index / 2) * 760, left: (index % 2) * 506 })
             composite.push({ input: textImage, top: index > 1 ? 1485 : 722, left: (index % 2) * 506 + 152 })
           } catch (e) {
             bugsnagNotify(e)
