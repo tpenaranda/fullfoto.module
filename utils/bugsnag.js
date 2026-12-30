@@ -20,6 +20,10 @@ Bugsnag.start({
 
 const getMiddleware = () => Bugsnag.getPlugin('express')
 
-const notify = (...params) => Bugsnag.notify(...params)
+const notify = (...params) => {
+  console.log(...params)
+
+  return Bugsnag.notify(...params)
+}
 
 module.exports = { getMiddleware, notify }

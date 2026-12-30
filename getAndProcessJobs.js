@@ -25,7 +25,7 @@ const getAndProcessJobs = async () => {
     if (type === 'print') {
       const { method, size, items, output, position } = data
 
-      if (!['10x15', '15x20'].includes(size) || method !== 'single' || !items || !items.length || !connectedPrinters.map(i => i.name).includes(output)) {
+      if (!['10x15', '15x20'].includes(size) || !items || !items.length || !connectedPrinters.map(i => i.name).includes(output)) {
         bugsnagNotify(new Error('Data issue at getAndProcessJobs()'), event => { event.addMetadata('metadata', { size, method, items, connectedPrinters }) })
         continue
       }
@@ -33,52 +33,117 @@ const getAndProcessJobs = async () => {
       execSync(`cupsaccept ${output}`)
       execSync(`cupsenable ${output}`)
 
-      for (const { url } of items) {
-        if (!url) {
-          continue
-        }
+      const patchResponse = await fetch(`${localApiUrl}/jobs/${id}`, { signal: AbortSignal.timeout(ms('15s')), body: JSON.stringify({ status: 'in_progress' }), method: 'PATCH', headers: baseHeaders })
 
-        try {
-          const patchResponse = await fetch(`${localApiUrl}/jobs/${id}`, { signal: AbortSignal.timeout(ms('15s')), body: JSON.stringify({ status: 'in_progress' }), method: 'PATCH', headers: baseHeaders })
+      if (patchResponse.status !== 200) {
+        continue
+      }
 
-          if (patchResponse.status !== 200) {
+      if (method === 'frame_x4') {
+        const composite = []
+        const baseImage = await sharp({ create: {
+          width: 1016,
+          height: 1524,
+          channels: 4,
+          background: { r: 255, g: 255, b: 255, alpha: 1 }
+        }}).png()
+
+        for (const i of items.slice(0, 4).entries()) {
+          const [index, { url }] = i
+
+          if (!url) {
             continue
           }
 
-          const urlResponse = await fetch(url, { signal: AbortSignal.timeout(ms('12s')), method: 'GET', headers: baseHeaders })
+          try {
+            const urlResponse = await fetch(url, { signal: AbortSignal.timeout(ms('12s')), method: 'GET', headers: baseHeaders })
 
-          const sharpImage = await sharp(await urlResponse.arrayBuffer())
-          const { width, height, orientation } = await sharpImage.metadata()
+            const sharpImage = await sharp(await urlResponse.arrayBuffer())
+            const { width, height, orientation } = await sharpImage.metadata()
 
-          const isVertical = height > width || [5, 6, 7, 8].includes(orientation)
+            const isVertical = height > width ? true : [5, 6, 7, 8].includes(orientation)
 
-          const sizeParts = size.split('x').map(Number)
+            image.autoOrient()
 
-          if (isVertical) {
-            sizeParts.reverse()
+            if (!isVertical) {
+              image.rotate(-90)
+            }
+
+            const imageBuffer = await image.resize({
+              width: 506,
+              height: 700,
+              fit: sharp.fit.cover,
+              position: sharp.strategy.entropy
+            }).extend({ bottom: 60, background: { r: 255, g: 255, b: 255 } }).toBuffer()
+
+            const textImage = await sharp({
+              text: {
+                text: format(new Date(), 'yyyy-MM-dd'),
+                font: 'Arial',
+                width: 200,
+                height: 100,
+                align: 'center',
+                rgba: true
+              }
+            }).png().toBuffer()
+
+            const itemImage = await sharp(imageBuffer).extend({ top: 2, bottom: 2, left: 2, right: 2, background: { r: 0, g: 0, b: 0 } })
+
+            composite.push({ input: await itemImage.toBuffer(), top: index > 1 ? 760 : 0, left: (index % 2) * 506 })
+            composite.push({ input: textImage, top: index > 1 ? 1485 : 722, left: (index % 2) * 506 + 152 })
+          } catch (e) {
+            bugsnagNotify(e)
+          }
+        }
+
+        const fullFileName = `/tmp/${crypto.randomUUID()}.png`
+        await baseImage.composite(composite).toFile(fullFileName)
+
+        execSync(`lp -d ${output} -o print-quality=5 -o media=w288h432 ${fullFileName}`)
+      }
+
+      if (method === 'single') {
+        for (const { url } of items) {
+          if (!url) {
+            continue
           }
 
-          const aspectRatio = sizeParts.reduce((acc, i) => i / acc, 1)
+          try {
+            const urlResponse = await fetch(url, { signal: AbortSignal.timeout(ms('12s')), method: 'GET', headers: baseHeaders })
 
-          const outputImage = sharpImage.rotate().resize({
-            width: Math.round(height * aspectRatio),
-            height: Math.round(height),
-            fit: sharp.fit.cover,
-            position: position || sharp.strategy.entropy,
-          }).png({ compressionLevel: 3 })
+            const sharpImage = await sharp(await urlResponse.arrayBuffer())
+            const { width, height, orientation } = await sharpImage.metadata()
 
-          const fullFileName = `/tmp/${crypto.randomUUID()}.png`
-          await outputImage.toFile(fullFileName)
+            const isVertical = height > width || [5, 6, 7, 8].includes(orientation)
 
-          if (size === '10x15') {
-            execSync(`lp -d ${output} -o print-quality=5 -o media=w288h432 ${fullFileName}`)
+            const sizeParts = size.split('x').map(Number)
+
+            if (isVertical) {
+              sizeParts.reverse()
+            }
+
+            const aspectRatio = sizeParts.reduce((acc, i) => i / acc, 1)
+
+            const outputImage = sharpImage.rotate().resize({
+              width: Math.round(height * aspectRatio),
+              height: Math.round(height),
+              fit: sharp.fit.cover,
+              position: position || sharp.strategy.entropy,
+            }).png({ compressionLevel: 3 })
+
+            const fullFileName = `/tmp/${crypto.randomUUID()}.png`
+            await outputImage.toFile(fullFileName)
+
+            if (size === '10x15') {
+              execSync(`lp -d ${output} -o print-quality=5 -o media=w288h432 ${fullFileName}`)
+            }
+
+            if (size === '15x20') {
+              execSync(`lp -d ${output} -o print-quality=5 -o media=w432h576 ${fullFileName}`)
+            }
+          } catch (e) {
+            bugsnagNotify(e)
           }
-
-          if (size === '15x20') {
-            execSync(`lp -d ${output} -o print-quality=5 -o media=w432h576 ${fullFileName}`)
-          }
-        } catch (e) {
-          bugsnagNotify(e)
         }
       }
 
